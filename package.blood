@@ -1,0 +1,11 @@
+Package {
+    name: "blood-snake"
+    version: "0.1.0"
+    entry: "snake.main"
+    caps: [.Stdio, .Env, .Fs]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

@@ -1,0 +1,91 @@
+namespace snake
+
+fn board(mut v: ui.View<Message>, s: Arcade, side: f32) {
+    let frame = v.style(ui.Style {
+        bg: .Some(ink(0x170F19)), border: .Some(ink(0x543044)), border_w: 1.0, radius: 14.0,
+        clip_children: true,
+    })
+    v.stack("board", ui.Box { w: .Fixed(side + 2.0), h: .Fixed(side + 2.0), style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
+        let won = s.phase == .Won
+        v.canvas_static("arena", ui.Size { w: side, h: side }, { mut c => paint_board(mut c, s.game, side, won) })
+        if s.phase != .Running {
+            let callout = v.style(ui.Style {
+                bg: .Some(ink(0x241623)), border: .Some(ink(0x76384E)), border_w: 1.0, radius: 12.0,
+                pad: ui.Insets.xy(19.0, 14.0), overlay: true, blocks_input: false,
+            })
+            let title = match s.phase {
+                .Ready => "Ready?",
+                .Paused => "Paused",
+                .Crashed => "Game over",
+                .Won => "You win!",
+                .Running => "",
+            }
+            let hint = match s.phase {
+                .Ready => "${LEVEL_COUNT} levels · ${PELLETS_PER_LEVEL} pellets each",
+                .Paused => "Press Space to resume",
+                .Crashed => "Press Space to play again",
+                .Won => "All ${LEVEL_COUNT} levels cleared!",
+                .Running => "",
+            }
+            v.col("callout-position", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: side * 0.18 } }) { mut v =>
+                v.col("callout", ui.Box { w: .Hug, align: .Center, gap: 4.0, style: callout }) { mut v =>
+                    label(mut v, "title", title, 24.0, INK, ui.FACE_BOLD)
+                    label(mut v, "hint", hint, 12.0, MUTED, ui.FACE_REGULAR)
+                }
+            }
+        }
+    }
+}
+
+fn center(cell: Cell, pitch: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new((cell.x.to_f32() + 0.5) * pitch, (cell.y.to_f32() + 0.5) * pitch)
+}
+
+fn paint_board(mut c: ui.canvas.Ctx, game: Game, size: f32, won: bool) {
+    let pitch = size / BOARD_SIZE.to_f32()
+    let fine = ui.canvas.StrokeStyle { ink: ink(0x271A28), width: 1.0 }
+    let major = ui.canvas.StrokeStyle { ink: ink(0x3B2638), width: 1.0 }
+    for i in 1..BOARD_SIZE {
+        let at = i.to_f32() * pitch
+        let grid = if i % 8 == 0 { major } else { fine }
+        c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at, size), grid)
+        c.line(ui.canvas.Pt.new(0.0, at), ui.canvas.Pt.new(size, at), grid)
+    }
+
+    let length = game.length
+    for offset in 0..(length - 1) {
+        let i = length - 1 - offset
+        let tail = center(game.body[i], pitch)
+        let next = center(game.body[i - 1], pitch)
+        let fade = offset.to_f32() / (length - 1).to_f32()
+        let skin = ui.Color.mix_srgb(ink(0x76243D), ink(RED), fade)
+        c.line(tail, next, ui.canvas.StrokeStyle { ink: skin, width: pitch * (0.52 + fade * 0.19), caps: ui.CAP_ROUND })
+    }
+
+    let head = center(game.body[0], pitch)
+    let eye = ink(0x4B1427)
+    let (dx, dy) = match game.direction {
+        .Up => (0.0f32, -1.0f32), .Down => (0.0f32, 1.0f32),
+        .Left => (-1.0f32, 0.0f32), .Right => (1.0f32, 0.0f32),
+    }
+    let nose = head.translate(dx * pitch * 0.14, dy * pitch * 0.14)
+    let eye_gap = pitch * 0.16
+    dot(mut c, head, pitch * 0.40, ink(0xFF7991))
+    dot(mut c, nose.translate(-dy * eye_gap, dx * eye_gap), pitch * 0.065, eye)
+    dot(mut c, nose.translate(dy * eye_gap, -dx * eye_gap), pitch * 0.065, eye)
+
+    if !won {
+        let food = center(game.food, pitch)
+        let halo = ui.canvas.StrokeStyle {
+            ink: ui.Color.from_rgb(0xFFB372, 0.68), width: 1.5,
+            drift: .Breathe { period_ns: 1_350_000_000, low: 0.35 },
+        }
+        c.arc(food, pitch * 0.39, 0.0, 6.283185, halo)
+        dot(mut c, food, pitch * 0.23, ink(0xFFB372))
+        dot(mut c, food.translate(-pitch * 0.06, -pitch * 0.06), pitch * 0.085, ink(0xFFF2DA))
+    }
+}
+
+fn dot(mut c: ui.canvas.Ctx, at: ui.canvas.Pt, radius: f32, color: ui.Color) {
+    c.line(at, at.translate(0.01, 0.0), ui.canvas.StrokeStyle { ink: color, width: radius * 2.0, caps: ui.CAP_ROUND })
+}

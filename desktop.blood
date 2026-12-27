@@ -1,0 +1,152 @@
+namespace snake
+
+@derive(Copy, std.Eq)
+enum Phase { Ready, Running, Paused, Crashed, Won }
+
+enum Message { Toggle, Pause, Restart, Quit, Turn(Direction), Tick(u64), OpenScores, CloseScores, Name(str), SaveScore }
+
+struct Arcade {
+    game: Game,
+    phase: Phase = .Ready,
+    best: u64 = START_LENGTH,
+    timer: u64 = 0,
+    showing_scores: bool = false,
+    scores_dir: str = "",
+    scores: Vec<Score> = [],
+    name: str = "",
+    saved: bool = false,
+    score_notice: str = "",
+}
+
+fn can_enter_score(s: Arcade) -> bool {
+    (s.phase == .Won || s.phase == .Crashed) && !s.saved && !s.scores_dir.is_empty()
+}
+
+fn start_clock(mut s: Arcade, mut cmds: ui.Cmds<Message>) {
+    s.phase = .Running
+    s.timer += 1
+    cmds.after(std.time.millis(step_ms(s.game.pellets)), .Tick(s.timer))
+}
+
+fn tick_desktop(mut s: Arcade, timer: u64, mut cmds: ui.Cmds<Message>) {
+    // A queued tick from before a pause or restart must not move the new round.
+    if s.phase != .Running || timer != s.timer { return }
+    s.phase = match advance(mut s.game) {
+        .Playing => .Running,
+        .Crashed => .Crashed,
+        .Won => .Won,
+    }
+    s.best = std.num.max<u64>(s.best, earned_length(s.game))
+    if s.phase == .Running { cmds.after(std.time.millis(step_ms(s.game.pellets)), .Tick(timer)) }
+}
+
+fn update(mut s: Arcade, move message: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
+    match message {
+        .Toggle => match s.phase {
+            .Running => s.phase = .Paused,
+            .Ready | .Paused => start_clock(mut s, mut cmds),
+            .Crashed | .Won => {
+                s.game = new_game(std.perf.now_ns())
+                s.saved = false
+                s.score_notice = ""
+                start_clock(mut s, mut cmds)
+            },
+        },
+        .Pause => {
+            if s.phase == .Running { s.phase = .Paused }
+        },
+        .Restart => {
+            s.game = new_game(std.perf.now_ns())
+            s.phase = .Ready
+            s.saved = false
+            s.score_notice = ""
+        },
+        .Quit => cmds.quit(),
+        .Turn(direction) => {
+            if s.phase == .Ready { start_clock(mut s, mut cmds) }
+            if s.phase == .Running { steer(mut s.game, direction) }
+        },
+        .Tick(timer) => tick_desktop(mut s, timer, mut cmds),
+        _ => (),
+    }
+    move cmds
+}
+
+const CORRUPTED_LEADERBOARD: str = "The leaderboard file is corrupted."
+
+fn open_scores(mut s: Arcade, mut cmds: ui.Cmds<Message>) needs { std.sys.Fs } {
+    if s.phase == .Running { s.phase = .Paused }
+    s.showing_scores = true
+    s.score_notice = ""
+    if s.scores_dir.is_empty() {
+        s.score_notice = "No data folder is available."
+        return
+    }
+    let scores = try { read_scores(s.scores_dir)? } catch {
+        std.sys.IoError { .. } => {
+            s.score_notice = "Could not load the leaderboard."
+            return
+        },
+        std.Malformed { .. } => {
+            s.score_notice = CORRUPTED_LEADERBOARD
+            return
+        },
+    }
+    s.scores = move scores
+    if can_enter_score(s) {
+        cmds.focus(ui.key("window").child("page").child("content").child("leaderboard").child("name"))
+    }
+}
+
+fn submit_score(mut s: Arcade) needs { std.sys.Fs, std.os.Libc } {
+    if !s.showing_scores || !can_enter_score(s) { return }
+    let name = s.name.trim()
+    if !valid_name(name) {
+        s.score_notice = "Use 1 to ${NAME_LIMIT} characters, with no control characters."
+        return
+    }
+    let score = Score { name: move name, pellets: s.game.pellets }
+    let scores = try { save_score(s.scores_dir, move score)? } catch {
+        std.os.Errno { code } if code == std.os.EAGAIN => {
+            s.score_notice = "The leaderboard is busy. Please try again."
+            return
+        },
+        std.sys.IoError { .. } | std.os.Errno { .. } => {
+            s.score_notice = "Could not save your score. Please try again."
+            return
+        },
+        std.Malformed { .. } => {
+            s.score_notice = CORRUPTED_LEADERBOARD
+            return
+        },
+    }
+    s.scores = move scores
+    s.saved = true
+    s.score_notice = "Score submitted. The leaderboard shows the top ${BOARD_LIMIT}."
+}
+
+fn score_actions(mut s: Arcade, move message: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> needs { std.sys.Fs, std.os.Libc } {
+    match message {
+        .OpenScores => open_scores(mut s, mut cmds),
+        .CloseScores => s.showing_scores = false,
+        .Name(name) => s.name = name.clone(),
+        .SaveScore => submit_score(mut s),
+        _ => return update(mut s, move message, move cmds),
+    }
+    move cmds
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "--terminal" {
+        return provide { std.os.Libc, std.os.ExitCleanup, terminal.HostSys } { terminal_main()? }
+    }
+    let code = provide { ui.WindowHost, std.sys.SystemFs, std.os.Libc } {
+        ui.run("Blood Snake", 860.0, 690.0, Arcade { game: new_game(std.perf.now_ns()), scores_dir: scores_directory() }, draw,
+            { mut s, move msg, move cmds => score_actions(mut s, move msg, move cmds) })
+    }
+    if code == 2 {
+        std.sys.Stdio.write_err_bytes(b"Blood Snake could not open a desktop window. Terminal mode: ./blood-snake --terminal\n")?
+    }
+    code
+}
