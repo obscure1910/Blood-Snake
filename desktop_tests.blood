@@ -86,7 +86,10 @@ test "desktop start button and shortcuts update the round" {
     let shell = ui.FakeShell {}
     let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
     let toggle = ui.key("window").child("page").child("content").child("play").child("dashboard").child("actions").child("toggle")
-    let .Some(rect) = scene.rect_of(toggle) else { assert false; return }
+    let rect = scene.rect_of(toggle) ?? {
+        assert false
+        return
+    }
     let x = rect.x + rect.w / 2.0
     let y = rect.y + rect.h / 2.0
     scene.input_with(mut state, .Down { x, y }, draw, update)

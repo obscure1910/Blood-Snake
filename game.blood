@@ -79,6 +79,19 @@ fn vertical(direction: Direction) -> bool {
     direction == Direction.Up || direction == Direction.Down
 }
 
+fn direction_step(direction: Direction) -> (i32, i32) {
+    match direction {
+        .Up => (0, -1),
+        .Down => (0, 1),
+        .Left => (-1, 0),
+        .Right => (1, 0),
+    }
+}
+
+fn on_board(cell: Cell) -> bool {
+    cell.x >= 0 && cell.x < BOARD_SIZE && cell.y >= 0 && cell.y < BOARD_SIZE
+}
+
 fn steer(mut game: Game, direction: Direction) {
     if game.turn is .None && vertical(direction) != vertical(game.direction) {
         game.turn = .Some(direction)
@@ -86,19 +99,13 @@ fn steer(mut game: Game, direction: Direction) {
 }
 
 fn advance(mut game: Game) -> Round {
-    if game.turn is .Some(direction) { game.direction = direction }
+    game.direction = game.turn ?? game.direction
     game.turn = .None
 
     let head = game.body[0]
-    let next = match game.direction {
-        .Up => Cell { x: head.x, y: head.y - 1 },
-        .Down => Cell { x: head.x, y: head.y + 1 },
-        .Left => Cell { x: head.x - 1, y: head.y },
-        .Right => Cell { x: head.x + 1, y: head.y },
-    }
-    if next.x < 0 || next.x >= BOARD_SIZE || next.y < 0 || next.y >= BOARD_SIZE {
-        return .Crashed
-    }
+    let (dx, dy) = direction_step(game.direction)
+    let next = Cell { x: head.x + dx, y: head.y + dy }
+    if !on_board(next) { return .Crashed }
 
     let eats = next == game.food
     // Keep the tail in place for two moves per pellet; each move adds one new cell.
@@ -113,11 +120,11 @@ fn advance(mut game: Game) -> Round {
     }
     game.body[0] = next
     if grows { game.length += 1 }
-    if eats {
-        game.pellets += 1
-        if game.pellets == WIN_PELLETS { return .Won }
-        place_food(mut game)
-    }
+    if !eats { return .Playing }
+
+    game.pellets += 1
+    if game.pellets == WIN_PELLETS { return .Won }
+    place_food(mut game)
     .Playing
 }
 

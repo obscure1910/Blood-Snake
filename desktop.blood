@@ -40,26 +40,32 @@ fn tick_desktop(mut s: Arcade, timer: u64, mut cmds: ui.Cmds<Message>) {
     if s.phase == .Running { cmds.after(std.time.millis(step_ms(s.game.pellets)), .Tick(timer)) }
 }
 
+fn reset_round(mut s: Arcade) {
+    s.game = new_game(std.perf.now_ns())
+    s.saved = false
+    s.score_notice = ""
+}
+
+fn toggle_round(mut s: Arcade, mut cmds: ui.Cmds<Message>) {
+    match s.phase {
+        .Running => s.phase = .Paused,
+        .Ready | .Paused => start_clock(mut s, mut cmds),
+        .Crashed | .Won => {
+            reset_round(mut s)
+            start_clock(mut s, mut cmds)
+        },
+    }
+}
+
 fn update(mut s: Arcade, move message: Message, move cmds: ui.Cmds<Message>) -> ui.Cmds<Message> {
     match message {
-        .Toggle => match s.phase {
-            .Running => s.phase = .Paused,
-            .Ready | .Paused => start_clock(mut s, mut cmds),
-            .Crashed | .Won => {
-                s.game = new_game(std.perf.now_ns())
-                s.saved = false
-                s.score_notice = ""
-                start_clock(mut s, mut cmds)
-            },
-        },
+        .Toggle => toggle_round(mut s, mut cmds),
         .Pause => {
             if s.phase == .Running { s.phase = .Paused }
         },
         .Restart => {
-            s.game = new_game(std.perf.now_ns())
+            reset_round(mut s)
             s.phase = .Ready
-            s.saved = false
-            s.score_notice = ""
         },
         .Quit => cmds.quit(),
         .Turn(direction) => {

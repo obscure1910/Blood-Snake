@@ -1,5 +1,8 @@
 namespace snake
 
+const MIN_TERMINAL_COLUMNS: u16 = 32
+const MIN_TERMINAL_ROWS: u16 = 10
+
 fn step_ns(game: Game) -> u64 { step_ms(game.pellets).to_u64() * 1_000_000 }
 
 @derive(Copy, std.Eq)
@@ -16,22 +19,16 @@ fn key_direction(code: u32) -> Option<Direction> {
 }
 
 fn fits(size: terminal.Winsize) -> bool {
-    size.ws_col >= 32 && size.ws_row >= 10
+    size.ws_col >= MIN_TERMINAL_COLUMNS && size.ws_row >= MIN_TERMINAL_ROWS
 }
 
 fn draw_terminal(game: Game, size: terminal.Winsize, started: bool, mut out: std.bytes.Bytes) {
     out.clear()
     out.push_bytes(b"\x1b[H\x1b[2J")
     if !fits(size) {
-        out.push_str("Resize terminal to 32x10\r\nQ: Quit")
+        out.push_str("Resize terminal to ${MIN_TERMINAL_COLUMNS}x${MIN_TERMINAL_ROWS}\r\nQ: Quit")
         return
     }
-
-    let width = std.num.min<i32>(BOARD_SIZE, size.ws_col.to_i32() - 3)
-    let height = std.num.min<i32>(BOARD_SIZE, size.ws_row.to_i32() - 5)
-    let head = game.body[0]
-    let left = std.num.clamp<i32>(head.x - width / 2, 0, BOARD_SIZE - width)
-    let top = std.num.clamp<i32>(head.y - height / 2, 0, BOARD_SIZE - height)
 
     out.push_str("SNAKE | Lv ${level_for(game.pellets)}/${LEVEL_COUNT} | Len ${earned_length(game)}/${WIN_LENGTH}\r\n")
     if started {
@@ -39,13 +36,26 @@ fn draw_terminal(game: Game, size: terminal.Winsize, started: bool, mut out: std
     } else {
         out.push_str("Arrow key: Start | Q: Quit\r\n")
     }
-    let dx = game.food.x - head.x
-    let dy = game.food.y - head.y
+    draw_food_hint(game.body[0], game.food, mut out)
+    draw_terminal_board(game, size, mut out)
+}
+
+fn draw_food_hint(head: Cell, food: Cell, mut out: std.bytes.Bytes) {
+    let dx = food.x - head.x
+    let dy = food.y - head.y
     let horizontal = if dx < 0 { "L" } else { "R" }
     let vertical = if dy < 0 { "U" } else { "D" }
     let distance_x = if dx < 0 { -dx } else { dx }
     let distance_y = if dy < 0 { -dy } else { dy }
     out.push_str("Pellet *: ${horizontal}${distance_x} ${vertical}${distance_y}\r\n")
+}
+
+fn draw_terminal_board(game: Game, size: terminal.Winsize, mut out: std.bytes.Bytes) {
+    let width = std.num.min<i32>(BOARD_SIZE, size.ws_col.to_i32() - 3)
+    let height = std.num.min<i32>(BOARD_SIZE, size.ws_row.to_i32() - 5)
+    let head = game.body[0]
+    let left = std.num.clamp<i32>(head.x - width / 2, 0, BOARD_SIZE - width)
+    let top = std.num.clamp<i32>(head.y - height / 2, 0, BOARD_SIZE - height)
 
     let border = Vec.filled(width.to_u64(), 45u8)
     out.push_byte(43)
@@ -96,7 +106,7 @@ fn handle_terminal_key(mut round: TerminalRound, event: terminal.Event, now: u64
         return true
     }
     if !fits(round.size) { return false }
-    let .Some(direction) = key_direction(code) else { return false }
+    let direction = key_direction(code) ?? (return false)
     steer(mut round.game, direction)
     if !round.started {
         round.started = true
