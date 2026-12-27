@@ -1,0 +1,195 @@
+namespace snake
+
+const BOARD_SIZE: i32 = 32
+const BOARD_AREA: i32 = BOARD_SIZE * BOARD_SIZE
+const START_LENGTH: u64 = 10
+const LEVEL_COUNT: u64 = 5
+const PELLETS_PER_LEVEL: u64 = 15
+const WIN_PELLETS: u64 = LEVEL_COUNT * PELLETS_PER_LEVEL
+const GROWTH_PER_PELLET: u64 = 2
+const WIN_LENGTH: u64 = START_LENGTH + WIN_PELLETS * GROWTH_PER_PELLET
+
+fn level_for(pellets: u64) -> u64 {
+    std.num.min<u64>(LEVEL_COUNT, 1 + pellets / PELLETS_PER_LEVEL)
+}
+
+fn step_ms(pellets: u64) -> i64 {
+    let speeds = [150i64, 130i64, 110i64, 90i64, 70i64]
+    speeds[level_for(pellets) - 1]
+}
+
+@derive(Copy, std.Eq)
+struct Cell { x: i32, y: i32 }
+
+@derive(Copy, std.Eq)
+enum Direction { Up, Down, Left, Right }
+
+@derive(Copy, std.Eq)
+enum Round { Playing, Won, Crashed }
+
+struct Game {
+    body: Vec<Cell>,
+    length: u64,
+    pellets: u64 = 0,
+    direction: Direction,
+    turn: Option<Direction>,
+    food: Cell,
+    rng: std.rand.Rng,
+}
+
+fn earned_length(game: Game) -> u64 { START_LENGTH + game.pellets * GROWTH_PER_PELLET }
+
+fn new_game(seed: u64) -> Game {
+    let origin = Cell { x: BOARD_SIZE / 2, y: BOARD_SIZE / 2 }
+    let body = Vec.filled(WIN_LENGTH, origin)
+    for i in 0..START_LENGTH {
+        body[i] = Cell { x: origin.x - i.to_i32(), y: origin.y }
+    }
+    let game = Game {
+        body: move body,
+        length: START_LENGTH,
+        direction: .Right,
+        turn: .None,
+        food: origin,
+        rng: std.rand.seeded(seed),
+    }
+    place_food(mut game)
+    game
+}
+
+fn occupied(game: Game, cell: Cell, length: u64) -> bool {
+    for i in 0..length {
+        if game.body[i] == cell { return true }
+    }
+    false
+}
+
+fn place_food(mut game: Game) {
+    loop {
+        let pos = game.rng.below(BOARD_AREA.to_u64()).to_i32()
+        let cell = Cell { x: pos % BOARD_SIZE, y: pos / BOARD_SIZE }
+        if !occupied(game, cell, game.length) {
+            game.food = cell
+            return
+        }
+    }
+}
+
+fn vertical(direction: Direction) -> bool {
+    direction == Direction.Up || direction == Direction.Down
+}
+
+fn steer(mut game: Game, direction: Direction) {
+    if game.turn is .None && vertical(direction) != vertical(game.direction) {
+        game.turn = .Some(direction)
+    }
+}
+
+fn advance(mut game: Game) -> Round {
+    if game.turn is .Some(direction) { game.direction = direction }
+    game.turn = .None
+
+    let head = game.body[0]
+    let next = match game.direction {
+        .Up => Cell { x: head.x, y: head.y - 1 },
+        .Down => Cell { x: head.x, y: head.y + 1 },
+        .Left => Cell { x: head.x - 1, y: head.y },
+        .Right => Cell { x: head.x + 1, y: head.y },
+    }
+    if next.x < 0 || next.x >= BOARD_SIZE || next.y < 0 || next.y >= BOARD_SIZE {
+        return .Crashed
+    }
+
+    let eats = next == game.food
+    // Keep the tail in place for two moves per pellet; each move adds one new cell.
+    let grows = eats || game.length < earned_length(game)
+    let retained = if grows { game.length } else { game.length - 1 }
+    if occupied(game, next, retained) { return .Crashed }
+
+    let i = retained
+    while i > 0 {
+        game.body[i] = game.body[i - 1]
+        i -= 1
+    }
+    game.body[0] = next
+    if grows { game.length += 1 }
+    if eats {
+        game.pellets += 1
+        if game.pellets == WIN_PELLETS { return .Won }
+        place_food(mut game)
+    }
+    .Playing
+}
+
+test "new games place food on a free board cell" (seed: u64, mut random: std.Tape) {
+    let game = new_game(random.pick(1_000_000))
+
+    assert game.food.x >= 0 && game.food.x < BOARD_SIZE
+    assert game.food.y >= 0 && game.food.y < BOARD_SIZE
+
+    for i in 0..game.length {
+        assert game.food != game.body[i]
+    }
+}
+
+test "the seventy-fifth pellet wins even when growth is still queued" {
+    let game = new_game(1)
+    assert game.length == 10
+    assert !occupied(game, game.food, game.length)
+    for eaten in 1u64..(WIN_PELLETS + 1) {
+        let head = game.body[0]
+        let at_right = head.x == BOARD_SIZE - 1
+        let at_left = head.x == 0
+        if game.direction == .Down {
+            steer(mut game, if at_right { .Left } else { .Right })
+            game.food = Cell { x: head.x + (if at_right { -1 } else { 1 }), y: head.y }
+        } else if at_right || at_left {
+            steer(mut game, .Down)
+            game.food = Cell { x: head.x, y: head.y + 1 }
+        } else {
+            let dx = if game.direction == .Right { 1 } else { -1 }
+            game.food = Cell { x: head.x + dx, y: head.y }
+        }
+        let result = advance(mut game)
+        assert game.length == START_LENGTH + eaten
+        assert game.pellets == eaten
+        assert earned_length(game) == START_LENGTH + 2 * eaten
+        if eaten == WIN_PELLETS {
+            assert result == Round.Won
+        } else {
+            assert result == Round.Playing
+            assert !occupied(game, game.food, game.length)
+        }
+    }
+}
+
+test "one pellet keeps the tail for two moves and no more" {
+    let game = new_game(1)
+    let tail = game.body[game.length - 1]
+    game.food = Cell { x: BOARD_SIZE / 2 + 1, y: BOARD_SIZE / 2 }
+    assert advance(mut game) == Round.Playing
+    assert game.length == START_LENGTH + 1
+    game.food = Cell { x: 0, y: 0 }
+    assert advance(mut game) == Round.Playing
+    assert game.length == START_LENGTH + 2
+    assert game.body[game.length - 1] == tail
+    assert advance(mut game) == Round.Playing
+    assert game.length == START_LENGTH + 2
+    assert game.body[game.length - 1] != tail
+    assert game.pellets == 1
+}
+
+test "only one perpendicular turn is accepted per tick, and the body is solid" {
+    let game = new_game(1)
+    game.food = Cell { x: 0, y: 0 }
+    steer(mut game, .Left)
+    assert game.turn is .None
+    steer(mut game, .Up)
+    steer(mut game, .Left)
+    assert advance(mut game) == Round.Playing
+    assert game.body[0] == Cell { x: 16, y: 15 }
+    steer(mut game, .Left)
+    assert advance(mut game) == Round.Playing
+    steer(mut game, .Down)
+    assert advance(mut game) == Round.Crashed
+}

@@ -1,0 +1,130 @@
+namespace snake
+
+test "five levels get faster and the final level holds the top speed until victory" {
+    let previous = step_ms(0) + 1
+    for level in 1..(LEVEL_COUNT + 1) {
+        let first = (level - 1) * PELLETS_PER_LEVEL
+        assert level_for(first) == level
+        assert level_for(first + PELLETS_PER_LEVEL - 1) == level
+        assert step_ms(first) < previous
+        previous = step_ms(first)
+    }
+    assert level_for(WIN_PELLETS) == LEVEL_COUNT
+    assert step_ms(WIN_PELLETS) == previous
+}
+
+test "best results persist and are ranked by pellets" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        let dir = std.test.TempDir.new_in("/tmp", "blood-snake-test")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        assert read_scores(path)?.is_empty()
+        let _ = save_score(path, Score { name: "Zoë", pellets: 12 })?
+        let _ = save_score(path, Score { name: "Ada", pellets: WIN_PELLETS })?
+        let _ = save_score(path, Score { name: "Ben", pellets: 3 })?
+        let scores = read_scores(path)?
+        assert scores.len() == 3
+        assert scores[0].name == "Ada"
+        assert scores[1].name == "Zoë"
+        assert scores[2].pellets == 3
+        assert !valid_name("Two\tFields")
+    }
+}
+
+test "saving leaves a malformed leaderboard intact" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        let dir = std.test.TempDir.new_in("/tmp", "blood-snake-test")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        let file = std.path.join(path, "leaderboard.tsv")
+        let original = "12\tZoë\r\noops\tBen\n"
+        std.sys.Fs.write_atomic(file, original)?
+
+        try {
+            let _ = save_score(path, Score { name: "Ada", pellets: 7 })?
+            assert false
+        } catch {
+            std.Malformed { at } => { assert at == 9 },
+            err => fail err,
+        }
+
+        assert std.sys.Fs.read_text(file)? == original
+    }
+}
+
+test "a busy leaderboard can be retried without losing either score" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        let dir = std.test.TempDir.new_in("/tmp", "blood-snake-test")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = dir.path()
+        let _ = save_score(path, Score { name: "Ada", pellets: 12 })?
+        let state = Arcade { game: new_game(1), phase: .Crashed, showing_scores: true, scores_dir: path.clone(), name: "Ben" }
+        state.game.pellets = 7
+
+        {
+            let lock = std.sys.Fs.open(std.path.join(path, "leaderboard.lock"), .ReadWriteCreate)?
+            defer std.sys.Fs.close_quiet(move lock)
+            std.os.flock(lock, .Exclusive)?
+            let _ = score_actions(mut state, .SaveScore, ui.Cmds.new<Message>())
+            assert state.score_notice == "The leaderboard is busy. Please try again."
+            assert !state.saved
+            assert read_scores(path)?.len() == 1
+        }
+
+        let _ = score_actions(mut state, .SaveScore, ui.Cmds.new<Message>())
+        assert state.saved
+        let scores = read_scores(path)?
+        assert scores.len() == 2
+        assert scores[0].name == "Ada"
+        assert scores[1].name == "Ben"
+    }
+}
+
+test "desktop start button and shortcuts update the round" {
+    let state = Arcade { game: new_game(1) }
+    let scene = ui.Scene.open<Message>(64, 860.0, 690.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw)
+    let toggle = ui.key("window").child("page").child("content").child("play").child("dashboard").child("actions").child("toggle")
+    let .Some(rect) = scene.rect_of(toggle) else { assert false; return }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut state, .Down { x, y }, draw, update)
+    scene.input_with(mut state, .Up { x, y }, draw, update)
+    assert state.phase == Phase.Running
+    scene.input_with(mut state, .Key { key: .Escape }, draw, update)
+    assert state.phase == Phase.Paused
+    scene.input_with(mut state, .Key { key: .Space }, draw, update)
+    assert state.phase == Phase.Running
+    scene.input_with(mut state, .Key { key: .Char { ch: 'r' } }, draw, update)
+    assert state.phase == Phase.Ready
+}
+
+test "ticks queued before a pause cannot advance the resumed round" {
+    let state = Arcade { game: new_game(1) }
+    let cmds = update(mut state, .Turn(.Up), ui.Cmds.new<Message>())
+    assert cmds.len() == 1
+    let previous = state.timer
+    let head = state.game.body[0]
+
+    let _ = update(mut state, .Pause, ui.Cmds.new<Message>())
+    let _ = update(mut state, .Tick(previous), ui.Cmds.new<Message>())
+    assert state.game.body[0] == head
+
+    let _ = update(mut state, .Toggle, ui.Cmds.new<Message>())
+    let cmds = update(mut state, .Tick(previous), ui.Cmds.new<Message>())
+    assert cmds.is_empty()
+    assert state.game.body[0] == head
+
+    let current = state.timer
+    let cmds = update(mut state, .Tick(current), ui.Cmds.new<Message>())
+    assert cmds.len() == 1
+    assert state.game.body[0] == Cell { x: head.x, y: head.y - 1 }
+
+    let _ = update(mut state, .Restart, ui.Cmds.new<Message>())
+    let reset_head = state.game.body[0]
+    let _ = update(mut state, .Toggle, ui.Cmds.new<Message>())
+    let cmds = update(mut state, .Tick(current), ui.Cmds.new<Message>())
+    assert cmds.is_empty()
+    assert state.game.body[0] == reset_head
+}

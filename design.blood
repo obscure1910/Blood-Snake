@@ -1,0 +1,215 @@
+namespace snake
+
+const INK: u32 = 0xF8EBEE
+const MUTED: u32 = 0xB39DA6
+const RED: u32 = 0xFF516F
+const PANEL: u32 = 0x1A121A
+const EDGE: u32 = 0x3C2735
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn label(mut v: ui.View<Message>, key: str, text: str, size: f32, rgb: u32, face: u8) {
+    v.text(key, text, v.style(ui.Style { color: .Some(ink(rgb)), font: ui.Font.sized(size, face) }))
+}
+
+fn tag(mut v: ui.View<Message>, key: str, text: str, rgb: u32) {
+    v.text(key, text, v.style(ui.Style {
+        color: .Some(ink(rgb)), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, explicit_face: true, letter_spacing: 0.8 },
+    }))
+}
+
+fn panel() -> ui.Style {
+    ui.Style { bg: .Some(ink(PANEL)), border: .Some(ink(EDGE)), border_w: 1.0, radius: 14.0 }
+}
+
+fn phase_name(phase: Phase) -> str {
+    match phase {
+        .Ready => "READY",
+        .Running => "PLAYING",
+        .Paused => "PAUSED",
+        .Crashed => "GAME OVER",
+        .Won => "VICTORY",
+    }
+}
+
+fn action_name(phase: Phase) -> str {
+    match phase {
+        .Ready => "Start game",
+        .Running => "Pause",
+        .Paused => "Resume",
+        .Crashed | .Won => "Play again",
+    }
+}
+
+fn draw(s: Arcade, mut v: ui.View<Message>) {
+    if !s.showing_scores { shortcuts(mut v) }
+    let width = v.width()
+    let height = v.height()
+    let compact = width < 650.0
+    let margin = if compact { 16.0 } else { 28.0 }
+    let available = std.num.min<f32>(920.0, width - margin * 2.0)
+    let side = if compact {
+        std.num.clamp<f32>(available - 2.0, 208.0, 500.0)
+    } else {
+        std.num.clamp<f32>(height - 195.0, 350.0, std.num.min<f32>(620.0, available - 236.0))
+    }
+    let content_width = if compact { side + 2.0 } else { side + 236.0 }
+    let gutter = std.num.max<f32>(0.0, (width - content_width) / 2.0)
+    let root = v.style(ui.Style {
+        bg: .Some(ink(0x100C13)),
+        gradient: .Some(ui.Gradient { from: ink(0x21111C), to: ink(0x100C13), vertical: true }),
+    })
+    v.col("window", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets.xy(gutter, margin) }) { mut v =>
+            v.col("content", ui.Box { w: .Fixed(content_width), gap: 17.0 }) { mut v =>
+                header(mut v, s.phase)
+                if s.showing_scores {
+                    leaderboard(mut v, s)
+                } else if compact {
+                    board(mut v, s, side)
+                    dashboard(mut v, s, content_width)
+                } else {
+                    v.row("play", ui.Box { gap: 16.0 }) { mut v =>
+                        board(mut v, s, side)
+                        dashboard(mut v, s, 218.0)
+                    }
+                }
+                v.row("footer", ui.Box { justify: .SpaceBetween }) { mut v =>
+                    tag(mut v, "engine", "BLOOD / ARCADE", MUTED)
+                    tag(mut v, "version", "${BOARD_SIZE} × ${BOARD_SIZE}  /  ${step_ms(s.game.pellets)} MS", MUTED)
+                }
+            }
+        }
+    }
+}
+
+fn header(mut v: ui.View<Message>, phase: Phase) {
+    let badge = v.style(ui.Style {
+        bg: .Some(ink(0x331723)), border: .Some(ink(0x66303F)), border_w: 1.0, radius: 14.0,
+        pad: ui.Insets.xy(12.0, 8.0),
+    })
+    v.row("header", ui.Box { justify: .SpaceBetween, align: .End }) { mut v =>
+        v.col("brand", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+            tag(mut v, "series", "BLOOD ARCADE  /  01", RED)
+            label(mut v, "title", "SNAKE", 49.0, INK, ui.FACE_BOLD)
+        }
+        v.row("status", ui.Box { w: .Hug, style: badge }) { mut v =>
+            tag(mut v, "phase", phase_name(phase), 0xFF9DB0)
+        }
+    }
+}
+
+fn primary_button() -> ui.Style {
+    ui.Style {
+        bg: .Some(ink(0xBA284E)), hover_bg: .Some(ink(0xD43760)), pressed_bg: .Some(ink(0x99203F)),
+        color: .Some(ink(0xFFFFFF)), radius: 9.0, pad: ui.Insets.xy(14.0, 10.0), font: ui.Font.sized(14.0, ui.FACE_BOLD),
+    }
+}
+
+fn secondary_button() -> ui.Style {
+    ui.Style {
+        bg: .Some(ink(0x241925)), hover_bg: .Some(ink(0x382435)), pressed_bg: .Some(ink(0x482C41)),
+        border: .Some(ink(EDGE)), border_w: 1.0, color: .Some(ink(INK)), radius: 9.0,
+        pad: ui.Insets.xy(14.0, 10.0), font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+    }
+}
+
+fn dashboard(mut v: ui.View<Message>, s: Arcade, width: f32) {
+    let card = v.style(panel().with_pad_all(15.0))
+    let primary = v.style(primary_button())
+    let secondary = v.style(secondary_button())
+    let eaten = s.game.pellets
+    let level = level_for(eaten)
+    let progress_in_level = if s.phase == .Won { PELLETS_PER_LEVEL } else { eaten % PELLETS_PER_LEVEL }
+    v.col("dashboard", ui.Box { w: .Fixed(width), gap: 12.0 }) { mut v =>
+        v.col("score", ui.Box { style: card, gap: 10.0 }) { mut v =>
+            tag(mut v, "heading", "01  /  SCORE", RED)
+            v.row("numbers", ui.Box { justify: .SpaceBetween }) { mut v =>
+                v.col("length", ui.Box { w: .Hug }) { mut v =>
+                    label(mut v, "value", "${earned_length(s.game)}", 32.0, INK, ui.FACE_BOLD)
+                    tag(mut v, "unit", "LENGTH", MUTED)
+                }
+                v.col("record", ui.Box { w: .Hug }) { mut v =>
+                    label(mut v, "value", "${s.best}", 32.0, 0xFF9DB0, ui.FACE_BOLD)
+                    tag(mut v, "unit", "BEST", MUTED)
+                }
+            }
+            tag(mut v, "level", if level == LEVEL_COUNT { "LEVEL ${level} / ${LEVEL_COUNT} · MAX" } else { "LEVEL ${level} / ${LEVEL_COUNT}" }, RED)
+            progress(mut v, progress_in_level.to_f32() / PELLETS_PER_LEVEL.to_f32(), width - 30.0)
+            tag(mut v, "goal", "${progress_in_level} / ${PELLETS_PER_LEVEL} PELLETS", MUTED)
+        }
+        v.col("controls", ui.Box { style: card, gap: 9.0 }) { mut v =>
+            tag(mut v, "heading", "02  /  CONTROLS", RED)
+            tag(mut v, "move", "ARROW KEYS / WASD", INK)
+            label(mut v, "pause", "Space · Start / Pause", 12.0, MUTED, ui.FACE_REGULAR)
+            label(mut v, "restart", "R · Restart   Q · Quit", 12.0, MUTED, ui.FACE_REGULAR)
+        }
+        v.col("actions", ui.Box { gap: 8.0 }) { mut v =>
+            v.button_styled("toggle", action_name(s.phase), primary, .Toggle)
+            if s.phase != .Running {
+                let button = if can_enter_score(s) { "Submit score" } else { "Leaderboard" }
+                v.button_styled("scores", button, secondary, .OpenScores)
+            }
+            v.button_styled("reset", "Reset round", secondary, .Restart)
+        }
+    }
+}
+
+fn progress(mut v: ui.View<Message>, fraction: f32, width: f32) {
+    let track = v.style(ui.Style { bg: .Some(ink(0x342432)), radius: 3.0 })
+    let fill = v.style(ui.Style { bg: .Some(ink(RED)), radius: 3.0 })
+    v.row("progress", ui.Box { w: .Fixed(width), h: .Fixed(5.0), style: track }) { mut v =>
+        if fraction > 0.0 { v.rect("fill", ui.Box { w: .Fixed(width * fraction), h: .Fill, style: fill }) }
+    }
+}
+
+fn shortcuts(mut v: ui.View<Message>) {
+    let mods = ui.Mods {}
+    v.key(.Up, mods, .Turn(.Up))
+    v.key(.Down, mods, .Turn(.Down))
+    v.key(.Left, mods, .Turn(.Left))
+    v.key(.Right, mods, .Turn(.Right))
+    v.key(.Char { ch: 'w' }, mods, .Turn(.Up))
+    v.key(.Char { ch: 's' }, mods, .Turn(.Down))
+    v.key(.Char { ch: 'a' }, mods, .Turn(.Left))
+    v.key(.Char { ch: 'd' }, mods, .Turn(.Right))
+    v.key(.Space, mods, .Toggle)
+    v.key(.Escape, mods, .Pause)
+    v.key(.Char { ch: 'r' }, mods, .Restart)
+    v.key(.Char { ch: 'q' }, mods, .Quit)
+    v.key(.Char { ch: 'l' }, mods, .OpenScores)
+}
+
+fn change_name(move name: str) -> Message { .Name(move name) }
+
+fn leaderboard(mut v: ui.View<Message>, s: Arcade) {
+    let card = v.style(panel().with_pad_all(16.0))
+    let primary = v.style(primary_button())
+    let secondary = v.style(secondary_button())
+    let field = v.style(ui.Style {
+        bg: .Some(ink(0x100C13)), border: .Some(ink(0x76384E)), border_w: 1.0, radius: 8.0,
+        color: .Some(ink(INK)), caret_ink: .Some(ink(RED)), pad: ui.Insets.xy(10.0, 6.0),
+    })
+    v.key(.Escape, ui.Mods {}, .CloseScores)
+    v.col("leaderboard", ui.Box { style: card, gap: 12.0 }) { mut v =>
+        tag(mut v, "heading", "03  /  BLOOD ARCADE", RED)
+        label(mut v, "title", "Leaderboard", 27.0, INK, ui.FACE_BOLD)
+        v.button_styled("back", "Back to game", secondary, .CloseScores)
+        if can_enter_score(s) {
+            label(mut v, "result", "Your score: ${s.game.pellets} pellets", 14.0, INK, ui.FACE_MEDIUM)
+            v.field("name", "Your name", s.name, ui.FieldSpec { style: field }, change_name)
+            v.on_key(.Enter, ui.Mods {}, .SaveScore)
+            v.button_styled("save", "Save score", primary, .SaveScore)
+        }
+        if !s.score_notice.is_empty() { label(mut v, "notice", s.score_notice, 13.0, RED, ui.FACE_MEDIUM) }
+        if s.scores.is_empty() { label(mut v, "empty", "No scores yet.", 14.0, MUTED, ui.FACE_REGULAR) }
+        for i in 0..s.scores.len() {
+            let score = s.scores[i]
+            v.row_ix(i, ui.Box { gap: 12.0, justify: .SpaceBetween, align: .Center }) { mut v =>
+                label(mut v, "player", "${i + 1}.  ${score.name}", 14.0, INK, ui.FACE_MEDIUM)
+                let result = if score.pellets == WIN_PELLETS { "WIN · ${score.pellets}" } else { "LV ${level_for(score.pellets)} · ${score.pellets}" }
+                tag(mut v, "score", result, RED)
+            }
+        }
+    }
+}

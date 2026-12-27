@@ -1,0 +1,71 @@
+namespace snake
+
+const BOARD_LIMIT: u64 = 10
+const NAME_LIMIT: u64 = 24
+
+struct Score { name: str, pellets: u64 }
+
+fn scores_directory() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(path) && std.path.is_abs(path) {
+        return std.path.join(path, "blood-snake")
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) && std.path.is_abs(home) {
+        return std.path.join(home, ".local/share/blood-snake")
+    }
+    ""
+}
+
+fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.char_count() > NAME_LIMIT { return false }
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if byte < 32 || byte == 127 { return false }
+    }
+    true
+}
+
+fn ranked(mut scores: Vec<Score>, move score: Score) {
+    scores.insert_top_k(move score, BOARD_LIMIT, { a, b => a.pellets > b.pellets })
+}
+
+fn parse_scores(text: str) -> Vec<Score> fails { std.Malformed } {
+    let scores: Vec<Score> = []
+    let cursor: u64 = 0
+    while cursor < text.len() {
+        let start = cursor
+        let end = std.bytes.next_line(text, mut cursor)
+        let line = text[start..end].clone()
+        let fields = line.splitn("\t", 2)
+        if fields.len() != 2 { fail std.Malformed { at: start } }
+        let pellets = std.num.parse_u64(fields[0]) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail std.Malformed { at: start },
+        }
+        if pellets > WIN_PELLETS || !valid_name(fields[1]) { fail std.Malformed { at: start } }
+        ranked(mut scores, Score { name: fields[1].clone(), pellets })
+    }
+    move scores
+}
+
+fn read_scores(dir: str) -> Vec<Score> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "leaderboard.tsv"))? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return [],
+        err => fail err,
+    }
+    parse_scores(text)?
+}
+
+fn save_score(dir: str, move score: Score) -> Vec<Score> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    std.sys.Fs.make_dir_all(dir)?
+    // Lock a separate file, since the score file is replaced atomically.
+    let lock = std.sys.Fs.open(std.path.join(dir, "leaderboard.lock"), .ReadWriteCreate)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.os.flock(lock, .ExclusiveNonBlocking)?
+    let scores = read_scores(dir)?
+    ranked(mut scores, move score)
+    let text = std.bytes.Bytes.with_capacity(512)
+    for row in scores {
+        text.push_str("${row.pellets}\t${row.name}\n")
+    }
+    std.sys.Fs.write_atomic(std.path.join(dir, "leaderboard.tsv"), text.view_of())?
+    move scores
+}
